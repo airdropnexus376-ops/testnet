@@ -1,11 +1,13 @@
-import { getApp, getApps, initializeApp } from "firebase/app";
+import { getApps, initializeApp } from "firebase/app";
 import {
   GoogleAuthProvider,
   browserLocalPersistence,
+  getRedirectResult,
   getAuth,
   onAuthStateChanged,
   setPersistence,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
 } from "firebase/auth";
 import { getFirestore } from "firebase/firestore";
@@ -45,7 +47,8 @@ export function getConfiguredFirebaseApp() {
   const config = getFirebaseConfig();
   if (!isFirebaseConfigured(config)) return null;
 
-  return getApps().length ? getApp() : initializeApp(config);
+  const appName = `airdrop-nexgen-${cleanValue(config.projectId)}`;
+  return getApps().find((app) => app.name === appName) || initializeApp(config, appName);
 }
 
 export function getConfiguredFirebaseAuth() {
@@ -63,8 +66,10 @@ export function getConfiguredFirebaseDb() {
 export {
   GoogleAuthProvider,
   browserLocalPersistence,
+  getRedirectResult,
   onAuthStateChanged,
   setPersistence,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
 };

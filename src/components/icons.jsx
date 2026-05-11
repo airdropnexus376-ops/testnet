@@ -151,6 +151,10 @@ export function Rocket(props) {
   return <IconBase {...props}><path d="M4.5 16.5c-1.5 1.3-2 3.5-2 5 1.5 0 3.7-.5 5-2" /><path d="M9 15 4 10l4-2 6 6-2 4-3-3Z" /><path d="M14 4c3-2 6-2 6-2s0 3-2 6l-6 6-4-4 6-6Z" /><circle cx="15" cy="9" r="1" /></IconBase>;
 }
 
+export function Reply2(props) {
+  return <IconBase {...props}><path d="m9 17-5-5 5-5" /><path d="M4 12h10a6 6 0 0 1 6 6v1" /></IconBase>;
+}
+
 export function Search(props) {
   return <IconBase {...props}><circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" /></IconBase>;
 }

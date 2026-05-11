@@ -1,0 +1,79 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function validText(text) {
+      return text is string && text.size() > 0 && text.size() <= 1200;
+    }
+
+    match /chatRooms/airdrop-nexgen-main/messages/{messageId} {
+      allow read: if signedIn();
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'text',
+          'uid',
+          'name',
+          'email',
+          'picture',
+          'createdAt',
+          'clientCreatedAt',
+          'replyTo'
+        ])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email == request.auth.token.email
+        && validText(request.resource.data.text);
+
+      allow update: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly([
+          'text',
+          'uid',
+          'name',
+          'email',
+          'picture',
+          'createdAt',
+          'clientCreatedAt',
+          'editedAt',
+          'editedBy',
+          'clientEditedAt',
+          'replyTo'
+        ])
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.name == resource.data.name
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.picture == resource.data.picture
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.clientCreatedAt == resource.data.clientCreatedAt
+        && request.resource.data.editedBy == request.auth.uid
+        && validText(request.resource.data.text);
+
+      allow delete: if signedIn()
+        && resource.data.uid == request.auth.uid;
+    }
+
+    match /chatRooms/airdrop-nexgen-main/typing/{userId} {
+      allow read: if signedIn();
+
+      allow create, update: if signedIn()
+        && userId == request.auth.uid
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'name',
+          'email',
+          'picture',
+          'updatedAt',
+          'clientUpdatedAt'
+        ])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email == request.auth.token.email;
+
+      allow delete: if signedIn()
+        && userId == request.auth.uid;
+    }
+  }
+}
