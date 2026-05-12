@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { addDoc, collection, deleteDoc, doc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
-import { getConfiguredFirebaseDb, isFirebaseConfigured } from "../utils/firebase.js";
+import { db as firebaseDb, getConfiguredFirebaseDb, isFirebaseConfigured } from "../utils/firebase.js";
 
-const ROOM_ID = "airdrop-nexgen-main";
-const INITIAL_MESSAGE_LIMIT = 80;
-const MESSAGE_PAGE_SIZE = 80;
+const MESSAGE_LIMIT = 100;
 const MAX_MESSAGE_LENGTH = 1200;
 const MAX_TYPING_USERS = 3;
 const TYPING_STALE_MS = 9000;
@@ -20,9 +18,9 @@ function normalizeMessage(docSnapshot) {
     id: docSnapshot.id,
     text: String(data.text || ""),
     uid: data.uid || "",
-    name: data.name || "Google User",
+    name: data.displayName || data.name || "Google User",
     email: data.email || "",
-    picture: data.picture || "",
+    picture: data.photoURL || data.picture || "",
     createdAt: data.createdAt || null,
     editedAt: data.editedAt || null,
     clientCreatedAt: data.clientCreatedAt || "",
@@ -56,7 +54,7 @@ function getActiveTypingUsers(users, currentUserId) {
 
 function getChatErrorMessage(error) {
   const code = error?.code || "";
-  if (code === "permission-denied") return "Firestore menolak kirim chat. Publish ulang firestore.rules terbaru agar user bisa kirim pesan berkali-kali.";
+  if (code === "permission-denied") return "Firestore menolak akses chat. Publish ulang firestore.rules terbaru untuk collection messages.";
   if (code === "unavailable") return "Firestore sedang tidak tersedia. Coba beberapa saat lagi.";
   if (code === "failed-precondition") return "Firestore butuh index/rules tambahan untuk query chat.";
   if (code === "not-found") return "Pesan tidak ditemukan atau sudah dihapus.";
@@ -70,7 +68,6 @@ export function useFirebaseChat(authUser) {
   const [sending, setSending] = useState(false);
   const [busyMessageId, setBusyMessageId] = useState("");
   const [error, setError] = useState("");
-  const [messageLimit, setMessageLimit] = useState(INITIAL_MESSAGE_LIMIT);
   const [typingUsers, setTypingUsers] = useState([]);
   const draftRef = useRef("");
   const typingUsersRef = useRef([]);
@@ -81,7 +78,7 @@ export function useFirebaseChat(authUser) {
   const db = useMemo(() => {
     if (!firebaseConfigured) return null;
     try {
-      return getConfiguredFirebaseDb();
+      return firebaseDb || getConfiguredFirebaseDb();
     } catch (err) {
       console.error("Firestore init failed", err);
       return null;
@@ -98,24 +95,31 @@ export function useFirebaseChat(authUser) {
     setLoading(true);
     setError("");
 
-    const messagesRef = collection(db, "chatRooms", ROOM_ID, "messages");
-    const messagesQuery = query(messagesRef, orderBy("createdAt", "desc"), limit(messageLimit));
+    console.info("[Firestore Chat] subscribe messages", {
+      canUseChat,
+      uid: currentUserId,
+      collection: "messages",
+      limit: MESSAGE_LIMIT,
+    });
+
+    const messagesRef = collection(db, "messages");
+    const messagesQuery = query(messagesRef, orderBy("createdAt", "asc"), limit(MESSAGE_LIMIT));
 
     const unsubscribe = onSnapshot(
       messagesQuery,
       (snapshot) => {
-        setMessages(snapshot.docs.map(normalizeMessage).reverse());
+        setMessages(snapshot.docs.map(normalizeMessage));
         setLoading(false);
       },
       (err) => {
-        console.error("Firestore chat failed", err);
+        console.error("[Firestore Chat] read failed", err);
         setError(getChatErrorMessage(err));
         setLoading(false);
       }
     );
 
     return unsubscribe;
-  }, [canUseChat, db, messageLimit]);
+  }, [canUseChat, currentUserId, db]);
 
   useEffect(() => {
     if (!canUseChat || !db || !currentUserId) {
@@ -124,7 +128,7 @@ export function useFirebaseChat(authUser) {
       return undefined;
     }
 
-    const typingRef = collection(db, "chatRooms", ROOM_ID, "typing");
+    const typingRef = collection(db, "typing");
     const unsubscribe = onSnapshot(
       typingRef,
       (snapshot) => {
@@ -132,7 +136,7 @@ export function useFirebaseChat(authUser) {
         setTypingUsers(getActiveTypingUsers(typingUsersRef.current, currentUserId));
       },
       (err) => {
-        console.error("Typing presence failed", err);
+        console.error("[Firestore Chat] typing read failed", err);
       }
     );
 
@@ -149,7 +153,7 @@ export function useFirebaseChat(authUser) {
   useEffect(() => {
     if (!canUseChat || !db || !currentUserId) return undefined;
 
-    const typingDoc = doc(db, "chatRooms", ROOM_ID, "typing", currentUserId);
+    const typingDoc = doc(db, "typing", currentUserId);
     if (!draft.trim()) {
       deleteDoc(typingDoc).catch(() => {});
       return undefined;
@@ -168,7 +172,7 @@ export function useFirebaseChat(authUser) {
         },
         { merge: true }
       ).catch((err) => {
-        console.error("Typing update failed", err);
+        console.error("[Firestore Chat] typing update failed", err);
       });
     }, TYPING_UPDATE_DELAY_MS);
 
@@ -178,7 +182,7 @@ export function useFirebaseChat(authUser) {
   useEffect(() => {
     if (!canUseChat || !db || !currentUserId) return undefined;
 
-    const typingDoc = doc(db, "chatRooms", ROOM_ID, "typing", currentUserId);
+    const typingDoc = doc(db, "typing", currentUserId);
     const clearTyping = () => deleteDoc(typingDoc).catch(() => {});
     window.addEventListener("beforeunload", clearTyping);
 
@@ -200,33 +204,34 @@ export function useFirebaseChat(authUser) {
     (messageText = "", replyToMessage = null) => {
       const rawText = messageText || draftRef.current;
       const text = rawText.trim().slice(0, MAX_MESSAGE_LENGTH);
-      if (!text || !canUseChat || !db) return false;
+      if (!text) return false;
+      if (!canUseChat || !db) {
+        const nextError = !db ? "Firestore belum siap. Cek konfigurasi VITE_FIREBASE_*." : "Login Google diperlukan sebelum mengirim chat.";
+        console.error("[Firestore Chat] send blocked", { reason: nextError, canUseChat, hasDb: Boolean(db) });
+        setError(nextError);
+        return false;
+      }
 
       setSending(true);
       setError("");
       const payload = {
         text,
         uid: authUser.uid || authUser.sub,
-        name: authUser.name || authUser.email,
-        email: authUser.email,
-        picture: authUser.picture || "",
+        displayName: authUser.name || authUser.email || "User",
+        photoURL: authUser.picture || "",
         createdAt: serverTimestamp(),
-        clientCreatedAt: new Date().toISOString(),
       };
 
-      if (replyToMessage?.id) {
-        payload.replyTo = {
-          id: replyToMessage.id,
-          uid: replyToMessage.uid || "",
-          name: replyToMessage.name || "Google User",
-          text: String(replyToMessage.text || "").slice(0, 180),
-        };
-      }
-
       setDraft("");
-      deleteDoc(doc(db, "chatRooms", ROOM_ID, "typing", authUser.uid || authUser.sub)).catch(() => {});
-      addDoc(collection(db, "chatRooms", ROOM_ID, "messages"), payload).catch((err) => {
-        console.error("Send chat failed", err);
+      console.info("[Firestore Chat] send message", {
+        uid: payload.uid,
+        collection: "messages",
+        length: text.length,
+        hasReplyTarget: Boolean(replyToMessage?.id),
+      });
+      deleteDoc(doc(db, "typing", authUser.uid || authUser.sub)).catch(() => {});
+      addDoc(collection(db, "messages"), payload).catch((err) => {
+        console.error("[Firestore Chat] send failed", err);
         setError(getChatErrorMessage(err));
       }).finally(() => {
         setSending(false);
@@ -238,9 +243,7 @@ export function useFirebaseChat(authUser) {
     [authUser, canUseChat, db, setDraft]
   );
 
-  const loadMoreMessages = useCallback(() => {
-    setMessageLimit((current) => current + MESSAGE_PAGE_SIZE);
-  }, []);
+  const loadMoreMessages = useCallback(() => {}, []);
 
   const editMessage = useCallback(
     async (messageId, nextText) => {
@@ -250,7 +253,7 @@ export function useFirebaseChat(authUser) {
       try {
         setBusyMessageId(messageId);
         setError("");
-        await updateDoc(doc(db, "chatRooms", ROOM_ID, "messages", messageId), {
+        await updateDoc(doc(db, "messages", messageId), {
           text,
           editedAt: serverTimestamp(),
           editedBy: authUser.uid || authUser.sub,
@@ -258,7 +261,7 @@ export function useFirebaseChat(authUser) {
         });
         return true;
       } catch (err) {
-        console.error("Edit chat failed", err);
+        console.error("[Firestore Chat] edit failed", err);
         setError(getChatErrorMessage(err));
         return false;
       } finally {
@@ -275,10 +278,10 @@ export function useFirebaseChat(authUser) {
       try {
         setBusyMessageId(messageId);
         setError("");
-        await deleteDoc(doc(db, "chatRooms", ROOM_ID, "messages", messageId));
+        await deleteDoc(doc(db, "messages", messageId));
         return true;
       } catch (err) {
-        console.error("Delete chat failed", err);
+        console.error("[Firestore Chat] delete failed", err);
         setError(getChatErrorMessage(err));
         return false;
       } finally {
@@ -298,8 +301,8 @@ export function useFirebaseChat(authUser) {
     firebaseConfigured,
     loading,
     messages,
-    messageLimit,
-    hasMoreMessages: messages.length >= messageLimit,
+    messageLimit: MESSAGE_LIMIT,
+    hasMoreMessages: false,
     loadMoreMessages,
     maxMessageLength: MAX_MESSAGE_LENGTH,
     sending,

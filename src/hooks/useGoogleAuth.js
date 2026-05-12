@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  GoogleAuthProvider,
   browserLocalPersistence,
+  auth,
   getConfiguredFirebaseAuth,
   getFirebaseConfig,
   getRedirectResult,
+  googleProvider,
   isFirebaseConfigured,
   onAuthStateChanged,
   setPersistence,
@@ -46,7 +47,7 @@ export function useGoogleAuth() {
   const firebaseAuth = useMemo(() => {
     if (!firebaseConfigured) return null;
     try {
-      return getConfiguredFirebaseAuth();
+      return auth || getConfiguredFirebaseAuth();
     } catch (error) {
       console.error("Firebase init failed", error);
       return null;
@@ -73,6 +74,12 @@ export function useGoogleAuth() {
     const unsubscribe = onAuthStateChanged(
       firebaseAuth,
       (user) => {
+        console.info("[Firebase Auth] user state", {
+          loggedIn: Boolean(user),
+          uid: user?.uid || "",
+          email: user?.email || "",
+        });
+
         if (user) {
           setAuthUser(normalizeFirebaseUser(user));
         } else {
@@ -83,7 +90,7 @@ export function useGoogleAuth() {
         setAuthError("");
       },
       (error) => {
-        console.error("Firebase auth state failed", error);
+        console.error("[Firebase Auth] auth state failed", error);
         setAuthReady(false);
         setAuthLoading(false);
         setAuthError(getFirebaseErrorMessage(error));
@@ -117,22 +124,22 @@ export function useGoogleAuth() {
       setAuthError("");
       await setPersistence(firebaseAuth, browserLocalPersistence);
 
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: "select_account" });
-
-      const result = await signInWithPopup(firebaseAuth, provider);
+      console.info("[Firebase Auth] starting Google popup login");
+      const result = await signInWithPopup(firebaseAuth, googleProvider);
       if (!result.user?.email) throw new Error("Firebase user email tidak ditemukan.");
+      console.info("[Firebase Auth] Google login success", {
+        uid: result.user.uid,
+        email: result.user.email || "",
+      });
       setAuthUser(normalizeFirebaseUser(result.user));
     } catch (error) {
-      console.error("Firebase Google login failed", error);
+      console.error("[Firebase Auth] Google popup login failed", error);
       if (error?.code === "auth/popup-blocked") {
         try {
-          const provider = new GoogleAuthProvider();
-          provider.setCustomParameters({ prompt: "select_account" });
-          await signInWithRedirect(firebaseAuth, provider);
+          await signInWithRedirect(firebaseAuth, googleProvider);
           return;
         } catch (redirectError) {
-          console.error("Firebase Google redirect failed", redirectError);
+          console.error("[Firebase Auth] Google redirect failed", redirectError);
           setAuthError(getFirebaseErrorMessage(redirectError));
         }
       } else {
